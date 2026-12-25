@@ -54,6 +54,10 @@ runs:
         if [ ! -d "$DG_PATH" ]; then
           echo "::error::depguard: path '$DG_PATH' is not a folder"; exit 1
         fi
+        # npx runs from an empty folder: inside a package named depguard-cli it would pick the
+        # local copy, and the project's .npmrc should not decide how depguard itself is fetched.
+        mkdir -p "$RUNNER_TEMP/depguard/run"
+        echo "DG_ABS=$(cd "$DG_PATH" && pwd)" >> "$GITHUB_ENV"
 
     - name: Known-malicious versions in lock files
       id: exposure
@@ -64,9 +68,9 @@ runs:
         DG_PATH: ${{ inputs.path }}
         DEPGUARD_DIR: ${{ runner.temp }}/depguard
       run: |
-        mkdir -p "$DEPGUARD_DIR"
+        mkdir -p "$DEPGUARD_DIR/run"
         set +e
-        npx -y "depguard-cli@$DG_VERSION" exposure "$DG_PATH" --skip-global --skip-cache --json > "$DEPGUARD_DIR/exposure.json"
+        (cd "$DEPGUARD_DIR/run" && npx -y "depguard-cli@$DG_VERSION" exposure "$DG_ABS" --skip-global --skip-cache --json) > "$DEPGUARD_DIR/exposure.json"
         code=$?
         set -e
         if [ "$code" -eq 2 ]; then echo "exposed=true" >> "$GITHUB_OUTPUT"; elif [ "$code" -eq 0 ]; then echo "exposed=false" >> "$GITHUB_OUTPUT"; else echo "::error::depguard exposure could not run (exit $code)"; exit "$code"; fi
@@ -81,9 +85,9 @@ runs:
         DG_PATH: ${{ inputs.path }}
         DEPGUARD_DIR: ${{ runner.temp }}/depguard
       run: |
-        mkdir -p "$DEPGUARD_DIR"
+        mkdir -p "$DEPGUARD_DIR/run"
         set +e
-        npx -y "depguard-cli@$DG_VERSION" check "$DG_PATH" --json > "$DEPGUARD_DIR/check.json"
+        (cd "$DEPGUARD_DIR/run" && npx -y "depguard-cli@$DG_VERSION" check "$DG_ABS" --json) > "$DEPGUARD_DIR/check.json"
         code=$?
         set -e
         if [ "$code" -gt 1 ]; then echo "::error::depguard check could not run (exit $code)"; exit "$code"; fi
@@ -98,8 +102,8 @@ runs:
         DG_PATH: ${{ inputs.path }}
         DEPGUARD_DIR: ${{ runner.temp }}/depguard
       run: |
-        mkdir -p "$DEPGUARD_DIR/sarif"
-        npx -y "depguard-cli@$DG_VERSION" audit-project "$DG_PATH/package.json" --format sarif -o "$DEPGUARD_DIR/sarif/depguard.sarif" || true
+        mkdir -p "$DEPGUARD_DIR/sarif" "$DEPGUARD_DIR/run"
+        (cd "$DEPGUARD_DIR/run" && npx -y "depguard-cli@$DG_VERSION" audit-project "$DG_ABS/package.json" --format sarif -o "$DEPGUARD_DIR/sarif/depguard.sarif") || true
         test -s "$DEPGUARD_DIR/sarif/depguard.sarif" || { echo "::error::depguard audit-project wrote no SARIF"; exit 1; }
 
     - name: Upload SARIF to Code Scanning
