@@ -1,5 +1,5 @@
 name: 'depguard: npm malware and install safety'
-description: 'Fail on known-malicious npm versions in your lock files, check install settings, and send dependency findings to Code Scanning.'
+description: 'Fail on known-malicious npm versions in lock files, check install settings, send findings to Code Scanning.'
 author: 'mopanc'
 branding:
   icon: 'shield'
