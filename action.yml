@@ -1,0 +1,124 @@
+name: 'depguard: npm malware and install safety'
+description: 'Fail on known-malicious npm versions in your lock files, check install settings, and send dependency findings to Code Scanning.'
+author: 'mopanc'
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  version:
+    description: 'depguard-cli version to run. Pinned on purpose: a new release never changes your build by surprise.'
+    required: false
+    default: '1.22.0'
+  path:
+    description: 'Project folder to check.'
+    required: false
+    default: '.'
+  exposure:
+    description: 'Fail the job when a lock file holds a known-malicious version.'
+    required: false
+    default: 'true'
+  check:
+    description: 'Report install settings: lock file, wait for new releases, install scripts, CI install.'
+    required: false
+    default: 'true'
+  fail-on-check:
+    description: 'Fail the job when the install settings check finds something to fix.'
+    required: false
+    default: 'false'
+  sarif:
+    description: 'Audit dependencies and upload the findings to Code Scanning. Needs permissions: security-events: write.'
+    required: false
+    default: 'false'
+
+outputs:
+  exposed:
+    description: '"true" when a known-malicious version was found.'
+    value: ${{ steps.exposure.outputs.exposed }}
+  to-fix:
+    description: 'Number of install settings to fix.'
+    value: ${{ steps.check.outputs.to-fix }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Validate inputs
+      shell: bash
+      env:
+        DG_VERSION: ${{ inputs.version }}
+        DG_PATH: ${{ inputs.path }}
+      run: |
+        if ! printf '%s' "$DG_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+          echo "::error::depguard: version must be an exact version such as 1.22.0, got '$DG_VERSION'"; exit 1
+        fi
+        if [ ! -d "$DG_PATH" ]; then
+          echo "::error::depguard: path '$DG_PATH' is not a folder"; exit 1
+        fi
+
+    - name: Known-malicious versions in lock files
+      id: exposure
+      if: inputs.exposure == 'true'
+      shell: bash
+      env:
+        DG_VERSION: ${{ inputs.version }}
+        DG_PATH: ${{ inputs.path }}
+        DEPGUARD_DIR: ${{ runner.temp }}/depguard
+      run: |
+        mkdir -p "$DEPGUARD_DIR"
+        set +e
+        npx -y "depguard-cli@$DG_VERSION" exposure "$DG_PATH" --skip-global --skip-cache --json > "$DEPGUARD_DIR/exposure.json"
+        code=$?
+        set -e
+        if [ "$code" -eq 2 ]; then echo "exposed=true" >> "$GITHUB_OUTPUT"; elif [ "$code" -eq 0 ]; then echo "exposed=false" >> "$GITHUB_OUTPUT"; else echo "::error::depguard exposure could not run (exit $code)"; exit "$code"; fi
+        node "$GITHUB_ACTION_PATH/scripts/summary.mjs" exposure "$DEPGUARD_DIR/exposure.json" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Install settings
+      id: check
+      if: inputs.check == 'true'
+      shell: bash
+      env:
+        DG_VERSION: ${{ inputs.version }}
+        DG_PATH: ${{ inputs.path }}
+        DEPGUARD_DIR: ${{ runner.temp }}/depguard
+      run: |
+        mkdir -p "$DEPGUARD_DIR"
+        set +e
+        npx -y "depguard-cli@$DG_VERSION" check "$DG_PATH" --json > "$DEPGUARD_DIR/check.json"
+        code=$?
+        set -e
+        if [ "$code" -gt 1 ]; then echo "::error::depguard check could not run (exit $code)"; exit "$code"; fi
+        node "$GITHUB_ACTION_PATH/scripts/summary.mjs" check "$DEPGUARD_DIR/check.json" >> "$GITHUB_STEP_SUMMARY"
+        echo "to-fix=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).summary.fix)' "$DEPGUARD_DIR/check.json")" >> "$GITHUB_OUTPUT"
+
+    - name: Dependency audit (SARIF)
+      if: inputs.sarif == 'true'
+      shell: bash
+      env:
+        DG_VERSION: ${{ inputs.version }}
+        DG_PATH: ${{ inputs.path }}
+        DEPGUARD_DIR: ${{ runner.temp }}/depguard
+      run: |
+        mkdir -p "$DEPGUARD_DIR/sarif"
+        npx -y "depguard-cli@$DG_VERSION" audit-project "$DG_PATH/package.json" --format sarif -o "$DEPGUARD_DIR/sarif/depguard.sarif" || true
+        test -s "$DEPGUARD_DIR/sarif/depguard.sarif" || { echo "::error::depguard audit-project wrote no SARIF"; exit 1; }
+
+    - name: Upload SARIF to Code Scanning
+      if: inputs.sarif == 'true'
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        sarif_file: ${{ runner.temp }}/depguard/sarif
+        category: depguard
+
+    - name: Result
+      shell: bash
+      env:
+        EXPOSED: ${{ steps.exposure.outputs.exposed }}
+        TO_FIX: ${{ steps.check.outputs.to-fix }}
+        FAIL_ON_CHECK: ${{ inputs.fail-on-check }}
+      run: |
+        if [ "$EXPOSED" = "true" ]; then
+          echo "::error::depguard: a lock file holds a known-malicious npm version. See the job summary for where and what to rotate."; exit 2
+        fi
+        if [ "$FAIL_ON_CHECK" = "true" ] && [ "${TO_FIX:-0}" -gt 0 ]; then
+          echo "::error::depguard: $TO_FIX install setting(s) to fix. See the job summary."; exit 1
+        fi
