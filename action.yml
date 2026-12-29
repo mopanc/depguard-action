@@ -9,7 +9,7 @@ inputs:
   version:
     description: 'depguard-cli version to run. Pinned on purpose: a new release never changes your build by surprise.'
     required: false
-    default: '1.22.0'
+    default: '1.27.0'
   path:
     description: 'Project folder to check.'
     required: false
@@ -49,7 +49,7 @@ runs:
         DG_PATH: ${{ inputs.path }}
       run: |
         if ! printf '%s' "$DG_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-          echo "::error::depguard: version must be an exact version such as 1.22.0, got '$DG_VERSION'"; exit 1
+          echo "::error::depguard: version must be an exact version such as 1.27.0, got '$DG_VERSION'"; exit 1
         fi
         if [ ! -d "$DG_PATH" ]; then
           echo "::error::depguard: path '$DG_PATH' is not a folder"; exit 1
@@ -73,8 +73,16 @@ runs:
         (cd "$DEPGUARD_DIR/run" && npx -y "depguard-cli@$DG_VERSION" exposure "$DG_ABS" --skip-global --skip-cache --json) > "$DEPGUARD_DIR/exposure.json"
         code=$?
         set -e
-        if [ "$code" -eq 2 ]; then echo "exposed=true" >> "$GITHUB_OUTPUT"; elif [ "$code" -eq 0 ]; then echo "exposed=false" >> "$GITHUB_OUTPUT"; else echo "::error::depguard exposure could not run (exit $code)"; exit "$code"; fi
-        node "$GITHUB_ACTION_PATH/scripts/summary.mjs" exposure "$DEPGUARD_DIR/exposure.json" >> "$GITHUB_STEP_SUMMARY"
+        # 3: something could not be read, so there is no answer. Not clean, and not a crash.
+        if [ "$code" -eq 0 ] || [ "$code" -eq 2 ] || [ "$code" -eq 3 ]; then
+          node "$GITHUB_ACTION_PATH/scripts/summary.mjs" exposure "$DEPGUARD_DIR/exposure.json" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        case "$code" in
+          0) echo "exposed=false" >> "$GITHUB_OUTPUT" ;;
+          2) echo "exposed=true" >> "$GITHUB_OUTPUT" ;;
+          3) echo "::error::depguard: the malware check is incomplete, so this is not a clean result. See the job summary for what could not be read."; exit 3 ;;
+          *) echo "::error::depguard exposure could not run (exit $code)"; exit "$code" ;;
+        esac
 
     - name: Install settings
       id: check
@@ -95,6 +103,7 @@ runs:
         echo "to-fix=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).summary.fix)' "$DEPGUARD_DIR/check.json")" >> "$GITHUB_OUTPUT"
 
     - name: Dependency audit (SARIF)
+      id: sarif
       if: inputs.sarif == 'true'
       shell: bash
       env:
@@ -103,11 +112,25 @@ runs:
         DEPGUARD_DIR: ${{ runner.temp }}/depguard
       run: |
         mkdir -p "$DEPGUARD_DIR/sarif" "$DEPGUARD_DIR/run"
-        (cd "$DEPGUARD_DIR/run" && npx -y "depguard-cli@$DG_VERSION" audit-project "$DG_ABS/package.json" --format sarif -o "$DEPGUARD_DIR/sarif/depguard.sarif") || true
+        set +e
+        (cd "$DEPGUARD_DIR/run" && npx -y "depguard-cli@$DG_VERSION" audit-project "$DG_ABS/package.json" --format sarif -o "$DEPGUARD_DIR/sarif/depguard.sarif") 2> "$DEPGUARD_DIR/sarif.log"
+        code=$?
+        set -e
+        cat "$DEPGUARD_DIR/sarif.log" >&2
+        # 0, 1 and 2 are results, with or without findings. depguard says "incomplete" on
+        # stderr even when it also found something, and then the exit code is not 3.
+        if [ "$code" -eq 3 ] || grep -q "this audit is incomplete" "$DEPGUARD_DIR/sarif.log"; then
+          # Code Scanning closes the alerts missing from an upload: half an audit would mark them as fixed.
+          echo "::warning::depguard: the dependency audit is incomplete and was not sent to Code Scanning. Run the job again."
+          printf '### depguard audit: INCOMPLETE\n\nSome dependencies could not be checked. The result was not sent to Code Scanning, so earlier alerts stay as they are.\n' >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        if [ "$code" -gt 2 ]; then echo "::error::depguard audit-project could not run (exit $code)"; exit "$code"; fi
         test -s "$DEPGUARD_DIR/sarif/depguard.sarif" || { echo "::error::depguard audit-project wrote no SARIF"; exit 1; }
+        echo "upload=true" >> "$GITHUB_OUTPUT"
 
     - name: Upload SARIF to Code Scanning
-      if: inputs.sarif == 'true'
+      if: steps.sarif.outputs.upload == 'true'
       uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       with:
         sarif_file: ${{ runner.temp }}/depguard/sarif

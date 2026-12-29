@@ -8,7 +8,10 @@ const esc = s => String(s ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' ')
 const out = []
 
 if (kind === 'exposure') {
-  if (!r.exposed) {
+  const missing = r.incomplete ?? []
+  if (!r.exposed && missing.length) {
+    out.push('### depguard: INCOMPLETE', '', 'Part of the check could not be done, so this is not a clean result.')
+  } else if (!r.exposed) {
     out.push(`### depguard: CLEAN`, '', `No known-malicious npm version in ${r.stats?.lockfiles ?? 0} lock file(s), ${r.stats?.packagesChecked ?? 0} package versions checked against ${Number(r.dbSize ?? 0).toLocaleString('en-US')} advisories.`)
   } else {
     out.push(`### depguard: EXPOSED`, '', '| Package | Version | Where | Advisory |', '|---|---|---|---|')
@@ -18,6 +21,7 @@ if (kind === 'exposure') {
     }
     if (r.nextSteps?.length) out.push('', '**What to do**', '', ...r.nextSteps.map((s, i) => `${i + 1}. ${s}`))
   }
+  if (missing.length) out.push('', '**Not checked**', '', ...missing.map(m => `- ${esc(m)}`), ...(r.unreadableLockfiles ?? []).slice(0, 10).map(p => `- \`${esc(p)}\``))
 } else if (kind === 'check') {
   if (r.note) { console.log(`### depguard check\n\n${r.note}\n`); process.exit(0) }
   const mark = { ok: 'OK', fix: 'Fix', info: 'Info' }

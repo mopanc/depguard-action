@@ -1,0 +1,36 @@
+name: Test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      # Written here, not kept in the repository: a lock file with a malicious version in it sets off scanners.
+      - name: Write the test projects
+        run: |
+          for p in clean exposed damaged; do mkdir -p "t/$p"; echo '{"name":"t","version":"1.0.0","dependencies":{"is-odd":"3.0.1"}}' > "t/$p/package.json"; done
+          echo '{"lockfileVersion":3,"packages":{"":{"dependencies":{"is-odd":"3.0.1"}},"node_modules/is-odd":{"version":"3.0.1"}}}' > t/clean/package-lock.json
+          echo '{"lockfileVersion":3,"packages":{"":{},"node_modules/event-stream":{"version":"3.3.6"}}}' > t/exposed/package-lock.json
+          echo '{"lockfileVersion":3,"packages":{"":' > t/damaged/package-lock.json
+      - id: clean
+        uses: ./
+        with: { path: t/clean }
+      - id: exposed
+        uses: ./
+        continue-on-error: true
+        with: { path: t/exposed }
+      - id: damaged
+        uses: ./
+        continue-on-error: true
+        with: { path: t/damaged }
+      - name: Only the clean project passes
+        env:
+          GOT: ${{ steps.clean.outcome }} ${{ steps.clean.outputs.exposed }} | ${{ steps.exposed.outcome }} ${{ steps.exposed.outputs.exposed }} | ${{ steps.damaged.outcome }} ${{ steps.damaged.outputs.exposed }}
+        run: |
+          echo "$GOT"
+          test "$GOT" = "success false | failure true | failure "
