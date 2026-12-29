@@ -15,15 +15,15 @@ jobs:
       - uses: mopanc/depguard-action@v1
 ```
 
-The job summary shows the result: CLEAN or EXPOSED with where each match is and what to rotate, and the install settings with a one-line fix for each gap.
+The job summary shows the result: CLEAN, INCOMPLETE, or EXPOSED with where each match is and what to rotate, and the install settings with a one-line fix for each gap.
 
 ## What it checks
 
 | Step | Fails the job | Input |
 |---|---|---|
-| Known-malicious versions in your lock files, against 112,000+ npm malware advisories | yes, when one is found | `exposure` (default `true`) |
+| Known-malicious versions in your lock files, against 117,000+ known-malicious npm packages | yes, when one is found, or when a lock file cannot be read | `exposure` (default `true`) |
 | Install settings: lock file committed, a wait for new releases, install scripts, `npm ci` in CI | only with `fail-on-check: true` | `check` (default `true`) |
-| Dependency vulnerabilities and licenses, uploaded to Code Scanning | no | `sarif` (default `false`) |
+| Dependency vulnerabilities and licenses, uploaded to Code Scanning | no. An incomplete audit gives a warning and is not uploaded, so earlier alerts are not closed by mistake | `sarif` (default `false`) |
 
 ## Inputs
 
